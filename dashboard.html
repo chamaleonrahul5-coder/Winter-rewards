@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Winter Rewards Panel</title>
+  <style>
+    body { font-family: sans-serif; background: #1e1f22; color: #fff; margin: 0; padding: 20px; }
+    h1 { display: flex; justify-content: space-between; align-items: center; }
+    a.logout { color: #ff5555; text-decoration: none; font-size: 14px; }
+    .bot-card { background: #2b2d31; border-radius: 10px; padding: 16px; margin-bottom: 20px; }
+    .bot-header { display: flex; justify-content: space-between; align-items: center; }
+    .online { color: #3ba55d; font-weight: bold; }
+    .offline { color: #ed4245; font-weight: bold; }
+    .guild-item { background: #1e1f22; padding: 8px 12px; border-radius: 6px;
+                  margin: 4px 0; display: flex; justify-content: space-between; align-items: center; }
+    button { background: #2b8cff; color: #fff; border: none; padding: 6px 12px;
+             border-radius: 5px; cursor: pointer; font-size: 12px; }
+    button:hover { background: #1b6fd8; }
+    select, input[type=text] { background: #1e1f22; color: #fff; border: 1px solid #444;
+             border-radius: 5px; padding: 6px; font-size: 13px; }
+    .exec-section { margin-top: 16px; border-top: 1px solid #444; padding-top: 12px; }
+    .exec-row { display: flex; gap: 8px; margin: 6px 0; align-items: center; flex-wrap: wrap; }
+    .exec-row select, .exec-row input { flex: 1; min-width: 150px; }
+    .workers-section { margin-top: 14px; border-top: 1px solid #444; padding-top: 10px; }
+    .worker-row { display: flex; justify-content: space-between; padding: 4px 0; font-size: 13px; }
+    .flagged { color: #f0b232; }
+    .active-tag { color: #3ba55d; }
+    .result { font-size: 12px; margin-top: 8px; color: #aaa; white-space: pre-wrap;
+              background: #1e1f22; padding: 8px; border-radius: 5px; max-height: 150px; overflow-y: auto; }
+    .cmd-hint { font-size: 11px; color: #888; margin-top: 2px; }
+  </style>
+</head>
+<body>
+  <h1>🎁 Winter Rewards Panel <a class="logout" href="/logout">Logout</a></h1>
+
+  {% for bot in bots %}
+  <div class="bot-card" data-bot="{{ bot.name }}"
+       data-guilds='{{ (bot.data.guilds if bot.online else [])|tojson }}'>
+    <div class="bot-header">
+      <h3>{{ bot.name }}</h3>
+      <span class="{{ 'online' if bot.online else 'offline' }}">
+        {{ '🟢 Online' if bot.online else '🔴 Offline' }}
+      </span>
+    </div>
+
+    {% if bot.online %}
+      <p>Bot: {{ bot.data.bot_name }} | Server: {{ bot.data.server_name }}</p>
+
+      {% for g in bot.data.guilds %}
+      <div class="guild-item">
+        <span>{{ g.name }} ({{ g.members }} members)</span>
+      </div>
+      {% endfor %}
+
+      <!-- Generic command executor -->
+      <div class="exec-section">
+        <strong>⚡ Run Any Command</strong>
+        <div class="exec-row">
+          <select id="guild-{{ loop.index }}-{{ bot.name|replace(' ', '_') }}" class="guild-select" data-bot="{{ bot.name }}">
+            {% for g in bot.data.guilds %}
+            <option value="{{ g.id }}">{{ g.name }}</option>
+            {% endfor %}
+          </select>
+          <select class="channel-select" data-bot="{{ bot.name }}"></select>
+        </div>
+        <div class="exec-row">
+          <input type="text" class="cmd-input" data-bot="{{ bot.name }}"
+                 list="cmdlist-{{ bot.name|replace(' ', '_') }}"
+                 placeholder="$dmall  or  $gcreate 1d 1 Prize  or  $addinvites @user 5">
+          <button onclick="runCommand('{{ bot.name }}', this)">Run</button>
+        </div>
+        <datalist id="cmdlist-{{ bot.name|replace(' ', '_') }}"></datalist>
+        <div class="cmd-hint">Type $ + any command exactly like in Discord. Output appears in the selected Discord channel.</div>
+        <div class="result" id="result-{{ bot.name|replace(' ', '_') }}" style="display:none;"></div>
+      </div>
+
+      <div class="workers-section">
+        <button onclick="loadWorkers('{{ bot.name }}')">Load Workers</button>
+        <div id="workers-{{ bot.name|replace(' ', '_') }}"></div>
+      </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+
+  <script>
+    function safeId(name) { return name.replace(/ /g, '_'); }
+
+    // Populate channels when a guild is selected, and load command list once
+    document.addEventListener('DOMContentLoaded', () => {
+      document.querySelectorAll('.guild-select').forEach(sel => {
+        const botName = sel.dataset.bot;
+        populateChannels(sel);
+        sel.addEventListener('change', () => populateChannels(sel));
+        loadCommandList(botName);
+      });
+    });
+
+    function populateChannels(guildSelect) {
+      const card = guildSelect.closest('.bot-card');
+      const channelSelect = card.querySelector('.channel-select');
+      const botData = window.botDataCache && window.botDataCache[guildSelect.dataset.bot];
+      // Re-fetch status is wasteful; instead read from embedded JSON (set below)
+      const guildId = guildSelect.value;
+      const guildsJson = card.dataset.guilds;
+      if (!guildsJson) return;
+      const guilds = JSON.parse(guildsJson);
+      const guild = guilds.find(g => String(g.id) === String(guildId));
+      channelSelect.innerHTML = "";
+      if (guild && guild.channels) {
+        guild.channels.forEach(c => {
+          const opt = document.createElement('option');
+          opt.value = c.id;
+          opt.innerText = '#' + c.name;
+          channelSelect.appendChild(opt);
+        });
+      }
+    }
+
+    async function loadCommandList(botName) {
+      try {
+        const res = await fetch(`/api/bot/${encodeURIComponent(botName)}/commands`);
+        const data = await res.json();
+        const list = document.getElementById(`cmdlist-${safeId(botName)}`);
+        if (data.commands) {
+          data.commands.forEach(c => {
+            const opt = document.createElement('option');
+            opt.value = '$' + c.name + (c.signature ? ' ' + c.signature : '');
+            opt.label = c.help ? c.help.slice(0, 60) : '';
+            list.appendChild(opt);
+          });
+        }
+      } catch (e) { /* ignore */ }
+    }
+
+    async function runCommand(botName, btn) {
+      const card = btn.closest('.bot-card');
+      const guildSelect = card.querySelector('.guild-select');
+      const channelSelect = card.querySelector('.channel-select');
+      const cmdInput = card.querySelector('.cmd-input');
+      const resultBox = document.getElementById(`result-${safeId(botName)}`);
+
+      const command = cmdInput.value.trim();
+      if (!command) return;
+
+      btn.disabled = true; btn.innerText = "Running...";
+      try {
+        const res = await fetch(`/api/bot/${encodeURIComponent(botName)}/execute`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            guild_id: parseInt(guildSelect.value),
+            channel_id: parseInt(channelSelect.value),
+            command: command
+          })
+        });
+        const data = await res.json();
+        resultBox.style.display = "block";
+        resultBox.innerText = JSON.stringify(data, null, 2);
+      } catch (e) {
+        resultBox.style.display = "block";
+        resultBox.innerText = "Error: " + e;
+      }
+      btn.disabled = false; btn.innerText = "Run";
+    }
+
+    async function loadWorkers(botName) {
+      const res = await fetch(`/api/bot/${encodeURIComponent(botName)}/workers`);
+      const data = await res.json();
+      const container = document.getElementById(`workers-${safeId(botName)}`);
+      if (!data.workers || data.workers.length === 0) {
+        container.innerHTML = "<p>No workers added.</p>";
+        return;
+      }
+      container.innerHTML = data.workers.map(w => `
+        <div class="worker-row">
+          <span>#${w.index} ${w.name} ${w.flagged ? '<span class="flagged">⚠️ FLAGGED</span>' : '<span class="active-tag">✅ Active</span>'}</span>
+          <span>${w.server_count} servers | ${w.dm_count} DMs sent</span>
+        </div>
+      `).join("");
+    }
+  </script>
+</body>
+</html>
